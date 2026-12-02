@@ -93,3 +93,12 @@ if echo "$output" | grep -qE "cd '.*repo'"; then
 else
     fail "Clone output should use single-quoted paths" "single-quoted cd" "$output" "git_uri"
 fi
+
+# Test: Clone URI with single quote is safely shell-escaped (no command injection)
+inj_uri="https://github.com/user/repo';echo INJECTED_CLONE;#.git"
+inj_script=$(try_run --path="$TEST_TRIES" exec clone "$inj_uri")
+if echo "$inj_script" | bash -n 2>/dev/null && echo "$inj_script" | grep -qF "'\"'\"'"; then
+    pass
+else
+    fail "Clone URI with single quote should be properly escaped" "valid bash syntax with escaped quote" "$inj_script" "git_uri"
+fi

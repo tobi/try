@@ -11,7 +11,7 @@ mkdir -p "$EVAL_DIR/2025-01-01-hello"
 # --- bash ---
 
 # Test: bash can eval the init output and defines try function
-bash_out=$(bash -c "
+bash_out=$(LC_ALL=C bash -c "
   eval \"\$('$TRY_BIN_PATH' init --path '$EVAL_DIR')\"
   type try
 " 2>&1)
@@ -36,7 +36,7 @@ fi
 
 if command -v zsh >/dev/null 2>&1; then
     # Test: zsh can eval the init output and defines try function
-    zsh_out=$(zsh -c "
+    zsh_out=$(LC_ALL=C zsh -c "
       eval \"\$('$TRY_BIN_PATH' init --path '$EVAL_DIR')\"
       whence -w try
     " 2>&1)
@@ -65,7 +65,7 @@ fi
 
 if command -v nix-shell >/dev/null 2>&1; then
     # Test: fish can eval the init output and defines try function
-    fish_out=$(nix-shell -p fish --run "SHELL=fish fish -c 'eval ($TRY_BIN_PATH init --path $EVAL_DIR | string collect); type try'" 2>&1)
+    fish_out=$(nix-shell -p fish --run "LC_ALL=C SHELL=fish fish -c 'eval ($TRY_BIN_PATH init --path $EVAL_DIR | string collect); type try'" 2>&1)
     if echo "$fish_out" | grep -qi "try is a function\|function try"; then
         pass
     else

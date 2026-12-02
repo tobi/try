@@ -272,10 +272,8 @@ class TrySelector
     end
 
     @last_query = @search.text
-    height = Tui::Terminal.size(STDERR)[0] || 24
-    max_results = [height - 6, 3].max
     results = []
-    @fuzzy.match(@search.text).limit(max_results).each do |entry, positions, score|
+    @fuzzy.match(@search.text).each do |entry, positions, score|
       results << TryEntry.new(entry, score, positions)
     end
     @cached_results = results
@@ -298,7 +296,10 @@ class TrySelector
 
       before = @search.text
       if @search.handle_key(key)
-        @cursor_pos = 0 if @search.text != before
+        if @search.text != before
+          @cursor_pos = 0
+          @scroll_offset = 0
+        end
         next
       end
 
@@ -465,7 +466,7 @@ class TrySelector
     # Calculate max visible from actual header/footer counts
     header_lines = screen.header.lines.length
     footer_lines = screen.footer.lines.length
-    max_visible = [height - header_lines - footer_lines, 3].max
+    max_visible = [height - header_lines - footer_lines, 1].max
     show_create_new = !@search.text.empty?
     total_items = tries.length + (show_create_new ? 1 : 0)
 
@@ -475,10 +476,17 @@ class TrySelector
       @scroll_offset = @cursor_pos - max_visible + 1
     end
 
+    # Account for the blank separator line inserted before "Create new" so the
+    # selected "Create new" row is never clipped past body_space.
+    if show_create_new && !tries.empty? && @cursor_pos == tries.length &&
+       tries.length > @scroll_offset && (@cursor_pos - @scroll_offset + 2) > max_visible
+      @scroll_offset += 1
+    end
+
     visible_end = [@scroll_offset + max_visible, total_items].min
 
     (@scroll_offset...visible_end).each do |idx|
-      if idx == tries.length && !tries.empty? && idx >= @scroll_offset
+      if idx == tries.length && !tries.empty? && idx > @scroll_offset
         screen.body.add_line
       end
 
@@ -740,6 +748,11 @@ class TrySelector
     @delete_mode = false
     @marked_for_deletion.clear
 
+    if entry.is_symlink
+      @delete_status = "Already graduated (symlink)"
+      return
+    end
+
     current_name = entry.basename
 
     # Strip date prefix for the default project name
@@ -827,9 +840,9 @@ class TrySelector
 
   def finalize_ascend(entry, ascend_buffer)
     dest = ascend_buffer.strip
+    return "Destination cannot be empty" if dest.empty?
     dest = File.expand_path(dest)
 
-    return "Destination cannot be empty" if dest.empty?
     return "Destination already exists: #{dest}" if File.exist?(dest)
 
     parent = File.dirname(dest)
@@ -887,9 +900,15 @@ class TrySelector
       end
   end
 
-  def confirm_batch_delete(tries)
-    # Find marked items with their info
-    marked_items = tries.select { |t| @marked_for_deletion.include?(t.path) }
+  def confirm_batch_delete(_tries)
+    # Find all marked items across all tries (preserving mark order)
+    by_path = {}
+    load_all_tries.each { |t| by_path[t[:path]] = t }
+    marked_items = []
+    @marked_for_deletion.each do |path|
+      entry = by_path[path]
+      marked_items << TryEntry.new(entry, 0.0, []) if entry
+    end
     return if marked_items.empty?
 
     input = Tui::InputField.new(placeholder: "", text: "")
@@ -944,9 +963,28 @@ class TrySelector
     line = screen.header.add_line
     line.write.write_dim(fill("─")) 
 
-    marked_items.each do |item|
+    # Cap rendered list so the confirmation input prompt is never clipped off-screen
+    # Reserve: header (2) + footer (2) + blank lines (2) + input prompt (1) = 7 rows
+    max_items = [screen.height - 7, 1].max
+    if count <= max_items
+      marked_items.each do |item|
+        line = screen.body.add_line(Tui::Palette::DANGER_BG)
+          line.write.write(emoji("🗑️")).write(" #{item.basename}")
+      end
+    elsif max_items == 1
       line = screen.body.add_line(Tui::Palette::DANGER_BG)
-        line.write.write(emoji("🗑️")).write(" #{item.basename}")
+        line.write.write(emoji("🗑️")).write(" #{count} directories marked for deletion")
+    else
+      shown = max_items - 1
+      i = 0
+      while i < shown
+        item = marked_items[i]
+        line = screen.body.add_line(Tui::Palette::DANGER_BG)
+          line.write.write(emoji("🗑️")).write(" #{item.basename}")
+        i += 1
+      end
+      line = screen.body.add_line
+        line.write.write_dim("   ... and #{count - shown} more")
     end
 
     # Add empty lines, then centered confirmation prompt
@@ -1273,7 +1311,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
   def cmd_init!(args, tries_path)
     script_path = File.expand_path($0)
 
-    explicit_path = if args[0] && args[0].start_with?('/')
+    explicit_path = if args[0] && !args[0].empty? && !args[0].start_with?('-')
       File.expand_path(args.shift)
     end
 
@@ -1286,7 +1324,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
   def cmd_install!(args, tries_path)
     script_path = File.expand_path($0)
 
-    explicit_path = if args[0] && args[0].start_with?('/')
+    explicit_path = if args[0] && !args[0].empty? && !args[0].start_with?('-')
       File.expand_path(args.shift)
     end
 
@@ -1366,7 +1404,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
   def init_snippet(shell, script_path, explicit_path, default_path)
     case shell
     when 'fish'
-      fish_path_arg = explicit_path ? " --path '#{explicit_path}'" : " --path (if set -q TRY_PATH; echo \"$TRY_PATH\"; else; echo '#{default_path}'; end)"
+      fish_path_arg = explicit_path ? " --path #{q(explicit_path)}" : " --path (if set -q TRY_PATH; echo \"$TRY_PATH\"; else; echo #{q(default_path)}; end)"
       <<~FISH
         function try
           set -l out (#{TryCompat.self_exec_prefix(script_path)} exec#{fish_path_arg} $argv 2>/dev/tty | string collect)
@@ -1379,15 +1417,15 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
       FISH
     when 'pwsh'
       ps_path_expr = if explicit_path
-        "'#{explicit_path}'"
+        q_pwsh(explicit_path)
       else
-        "$(if ($env:TRY_PATH) { $env:TRY_PATH } else { '#{default_path}' })"
+        "$(if ($env:TRY_PATH) { $env:TRY_PATH } else { #{q_pwsh(default_path)} })"
       end
       <<~PWSH
         function try {
           $tryPath = #{ps_path_expr}
           $tempErr = [System.IO.Path]::GetTempFileName()
-          $out = & #{TryCompat.compiled_binary? ? q(script_path) : "ruby '#{script_path}'"} exec --path $tryPath @args 2>$tempErr
+          $out = & #{TryCompat.compiled_binary? ? q_pwsh(script_path) : "ruby #{q_pwsh(script_path)}"} exec --path $tryPath @args 2>$tempErr
           if ($LASTEXITCODE -eq 0) {
             $out | Invoke-Expression
           } else {
@@ -1398,7 +1436,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
         }
       PWSH
     else # bash, zsh
-      path_arg = explicit_path ? " --path '#{explicit_path}'" : " --path \"${TRY_PATH:-#{default_path}}\""
+      path_arg = explicit_path ? " --path #{q(explicit_path)}" : " --path \"${TRY_PATH:-#{escape_sh_dquote(default_path)}}\""
       <<~SH
         try() {
           local out
@@ -1418,8 +1456,9 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
       return cmd_clone!(args[1..-1] || [], tries_path)
     end
 
-    # Support: try . [name] and try ./path [name]
-    if args.first && args.first.start_with?('.')
+    # Support: try . [name] and try ./path [name] (without hijacking searches like .env)
+    first_arg = args.first
+    if first_arg && (first_arg == '.' || first_arg == '..' || first_arg.start_with?('./') || first_arg.start_with?('../'))
       path_arg = args.shift
       custom = args.join(' ')
       repo_dir = File.expand_path(path_arg)
@@ -1437,8 +1476,8 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
       date_prefix = Time.now.strftime("%Y-%m-%d")
       base = resolve_unique_name_with_versioning(tries_path, date_prefix, base)
       full_path = File.join(tries_path, "#{date_prefix}-#{base}")
-      # Use worktree if .git exists (file in worktrees, directory in regular repos)
-      if File.exist?(File.join(repo_dir, '.git'))
+      # Use worktree if inside a git repo (checks current dir and ancestors)
+      if inside_git_repo?(repo_dir)
         return script_worktree(full_path, repo_dir)
       else
         return script_mkdir_cd(full_path)
@@ -1496,7 +1535,31 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
   SCRIPT_WARNING = "# if you can read this, you didn't launch try from an alias. run try --help."
 
   def q(str)
-    "'" + str.gsub("'", %q('"'"')) + "'"
+    "'" + str.to_s.gsub("'", %q('"'"')) + "'"
+  end
+
+  def q_pwsh(str)
+    "'" + str.to_s.gsub("'", "''") + "'"
+  end
+
+  def escape_sh_dquote(str)
+    out = String.new
+    str.to_s.each_char do |ch|
+      out << '\\' if ch == '\\' || ch == '"' || ch == '$' || ch == '`' || ch == '}'
+      out << ch
+    end
+    out
+  end
+
+  def inside_git_repo?(dir)
+    current = File.expand_path(dir.to_s)
+    return false unless Dir.exist?(current)
+    loop do
+      return true if File.exist?(File.join(current, '.git'))
+      parent = File.dirname(current)
+      return false if parent == current
+      current = parent
+    end
   end
 
   def emit_script(cmds)
@@ -1547,7 +1610,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
   end
 
   def script_clone(path, uri)
-    ["mkdir -p #{q(path)}", "echo #{q("Using git clone to create this trial from #{uri}.")}", "git clone '#{uri}' #{q(path)}"] + script_cd(path)
+    ["mkdir -p #{q(path)}", "echo #{q("Using git clone to create this trial from #{uri}.")}", "git clone #{q(uri)} #{q(path)}"] + script_cd(path)
   end
 
   def script_clone_pr(path, uri, pr_id)
@@ -1562,11 +1625,10 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
   end
 
   def script_worktree(path, repo = nil)
-    r = repo ? q(repo) : nil
-    worktree_cmd = if r
-      "/usr/bin/env sh -c 'if git -C #{r} rev-parse --is-inside-work-tree >/dev/null 2>&1; then repo=$(git -C #{r} rev-parse --show-toplevel); git -C \"$repo\" worktree add --detach #{q(path)} >/dev/null 2>&1 || true; fi; exit 0'"
+    worktree_cmd = if repo
+      "/usr/bin/env sh -c 'if git -C \"$1\" rev-parse --is-inside-work-tree >/dev/null 2>&1; then repo=$(git -C \"$1\" rev-parse --show-toplevel); git -C \"$repo\" worktree add --detach \"$2\" >/dev/null 2>&1 || true; fi; exit 0' _ #{q(repo)} #{q(path)}"
     else
-      "/usr/bin/env sh -c 'if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then repo=$(git rev-parse --show-toplevel); git -C \"$repo\" worktree add --detach #{q(path)} >/dev/null 2>&1 || true; fi; exit 0'"
+      "/usr/bin/env sh -c 'if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then repo=$(git rev-parse --show-toplevel); git -C \"$repo\" worktree add --detach \"$1\" >/dev/null 2>&1 || true; fi; exit 0' _ #{q(path)}"
     end
     src = repo || Dir.pwd
     ["mkdir -p #{q(path)}", "echo #{q("Using git worktree to create this trial from #{src}.")}", worktree_cmd] + script_cd(path)
@@ -1587,8 +1649,8 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
 
     cmds = []
     if is_worktree
-      # Use git worktree move for proper bookkeeping
-      cmds << "git worktree move #{q(source)} #{q(dest)}"
+      # Use git worktree move for proper bookkeeping (-C works regardless of CWD)
+      cmds << "git -C #{q(source)} worktree move #{q(source)} #{q(dest)}"
     else
       cmds << "mv #{q(source)} #{q(dest)}"
     end

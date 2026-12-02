@@ -95,5 +95,13 @@ else
     fail "Delete should use basename in rm -rf" "rm -rf 'name'" "$output" "delete_spec.md#per-item-delete-commands"
 fi
 
+# Test: Multi-delete across different search filters deletes all marked items
+output=$(try_run --path="$DEL_TEST_DIR" --and-keys='TYPE=first,CTRL-D,CTRL-U,TYPE=third,CTRL-D,ENTER,Y,E,S,ENTER' exec 2>/dev/null)
+if echo "$output" | grep -q "rm -rf '2025-11-01-first'" && echo "$output" | grep -q "rm -rf '2025-11-03-third'"; then
+    pass
+else
+    fail "Multi-delete across filters should delete all marked items" "both first and third in rm -rf" "$output" "delete_spec.md#script-structure"
+fi
+
 # Cleanup
 rm -rf "$DEL_TEST_DIR"
