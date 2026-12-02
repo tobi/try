@@ -49,5 +49,22 @@ else
     fail "--path= form should show directories from specified path" "unique-marker-dir in output" "$output" "shell_init"
 fi
 
+# Test: init accepts relative path and expands it
+REL_BASE=$(mktemp -d)
+rel_out=$(cd "$REL_BASE" && SHELL=/bin/bash try_run init ./my-rel-tries 2>&1)
+if echo "$rel_out" | grep -qF -- "--path '$REL_BASE/my-rel-tries'"; then
+    pass
+else
+    fail "init should expand relative path" "--path '$REL_BASE/my-rel-tries'" "$rel_out" "shell_init"
+fi
+
+# Test: init safely escapes paths containing single quotes
+quote_out=$(SHELL=/bin/bash try_run init "/tmp/it's-tries" 2>&1)
+if echo "$quote_out" | bash -n 2>/dev/null && echo "$quote_out" | grep -qF "'\"'\"'"; then
+    pass
+else
+    fail "init should safely escape single-quoted paths in bash" "valid bash syntax" "$quote_out" "shell_init"
+fi
+
 # Cleanup
-rm -rf "$INIT_DIR" "$INIT_DIR2"
+rm -rf "$INIT_DIR" "$INIT_DIR2" "$REL_BASE"

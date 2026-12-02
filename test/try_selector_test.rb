@@ -459,3 +459,59 @@ class SetupTerminalWinchGuardTest < TrySelectorTestCase
   end
 end
 
+# -------------------------------------------------------------------
+# finalize_ascend / run_ascend_dialog / render_delete_dialog regressions
+# -------------------------------------------------------------------
+class AscendAndDeleteRegressionTest < TrySelectorTestCase
+  def test_finalize_ascend_empty_destination_returns_error
+    sel = build_selector
+    entry = TrySelector::TryEntry.new(
+      { basename: "2025-06-01-demo", text: "2025-06-01-demo", path: File.join(@tmpdir, "2025-06-01-demo"), is_symlink: false },
+      1.0, []
+    )
+    assert_equal "Destination cannot be empty", sel.send(:finalize_ascend, entry, "   ")
+  end
+
+  def test_run_ascend_dialog_blocks_symlink
+    sel = build_selector
+    entry = TrySelector::TryEntry.new(
+      { basename: "2025-06-01-linked", text: "2025-06-01-linked", path: @tmpdir, is_symlink: true },
+      1.0, []
+    )
+    sel.send(:run_ascend_dialog, entry)
+    assert_equal "Already graduated (symlink)", sel.instance_variable_get(:@delete_status)
+    assert_nil sel.instance_variable_get(:@selected)
+  end
+
+  def test_render_delete_dialog_keeps_confirm_prompt_visible_with_many_items
+    old_height = ENV["TRY_HEIGHT"]
+    ENV["TRY_HEIGHT"] = "12"
+    sel = build_selector
+    items = (1..20).map do |i|
+      TrySelector::TryEntry.new(
+        { basename: "2025-06-01-dir-#{i}", text: "2025-06-01-dir-#{i}", path: File.join(@tmpdir, "2025-06-01-dir-#{i}") },
+        1.0, []
+      )
+    end
+
+    # Capture STDERR output from render_delete_dialog via a pipe
+    r, w = IO.pipe
+    saved_stderr = STDERR.dup
+    STDERR.reopen(w)
+    begin
+      sel.send(:render_delete_dialog, items, "", 0)
+    ensure
+      STDERR.reopen(saved_stderr)
+      saved_stderr.close
+      w.close
+    end
+    output = r.read
+    r.close
+
+    assert_includes output, "Type YES to confirm:"
+    assert_includes output, "more"
+  ensure
+    ENV["TRY_HEIGHT"] = old_height
+  end
+end
+

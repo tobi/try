@@ -84,15 +84,15 @@ WT_DIR=$(mktemp -d)
 mkdir -p "$WT_DIR/2025-06-01-worktree-test"
 echo "gitdir: /tmp/fake-repo/.git/worktrees/worktree-test" > "$WT_DIR/2025-06-01-worktree-test/.git"
 output=$(try_run --path="$WT_DIR" --and-keys='CTRL-G,ENTER' exec 2>/dev/null)
-if echo "$output" | grep -q "git worktree move"; then
+if echo "$output" | grep -qE "git (-C .+ )?worktree move"; then
     pass
 else
-    fail "Git worktree should use git worktree move" "git worktree move" "$output" "graduate"
+    fail "Git worktree should use git worktree move" "git [-C ...] worktree move" "$output" "graduate"
 fi
 
 # Test: Regular directory uses plain mv (not git worktree move)
 output=$(try_run --path="$GRAD_DIR" --and-keys='CTRL-G,ENTER' exec 2>/dev/null)
-if echo "$output" | grep -q "git worktree move"; then
+if echo "$output" | grep -qE "git (-C .+ )?worktree move"; then
     fail "Non-worktree should use mv, not git worktree move" "plain mv" "$output" "graduate"
 else
     pass
@@ -201,7 +201,7 @@ fi
 REG_DIR=$(mktemp -d)
 mkdir -p "$REG_DIR/2025-06-01-regular-repo/.git/objects"
 output=$(try_run --path="$REG_DIR" --and-keys='CTRL-G,ENTER' exec 2>/dev/null)
-if echo "$output" | grep -q "git worktree move"; then
+if echo "$output" | grep -qE "git (-C .+ )?worktree move"; then
     fail "Regular .git directory should use mv, not git worktree move" "plain mv" "$output" "graduate"
 else
     pass
@@ -222,4 +222,29 @@ else
     fail "Should strip YYYY-MM-DD- prefix from various dates" "year-end" "$output" "graduate"
 fi
 
-rm -rf "$GRAD_DIR" "$PROJ_DIR" "$NO_DATE_DIR" "$WT_DIR" "$EDIT_DIR" "$E2E_DIR" "$E2E_DEST" "$REG_DIR" "$MULTI_DIR"
+# Test: Ctrl-G on already-graduated symlink is blocked
+output=$(try_run --path="$E2E_DIR" --and-keys='CTRL-G,ENTER,ESC' exec 2>/dev/null)
+if echo "$output" | grep -q "mv \|ln -s "; then
+    fail "Ctrl-G on symlink should not graduate again" "no mv or ln -s" "$output" "graduate"
+else
+    pass
+fi
+
+# Test: E2E git worktree graduate succeeds when invoked from outside the repo
+WT_E2E_ROOT=$(mktemp -d)
+WT_E2E_REPO="$WT_E2E_ROOT/main-repo"
+WT_E2E_TRIES="$WT_E2E_ROOT/tries"
+WT_E2E_PROJ="$WT_E2E_ROOT/projects"
+mkdir -p "$WT_E2E_REPO" "$WT_E2E_TRIES" "$WT_E2E_PROJ"
+git -C "$WT_E2E_REPO" init -q
+git -C "$WT_E2E_REPO" -c user.name=test -c user.email=test@example.com commit --allow-empty -q -m "init"
+git -C "$WT_E2E_REPO" worktree add --detach -q "$WT_E2E_TRIES/2025-06-01-wt-grad"
+wt_script=$(cd /tmp && TRY_PROJECTS="$WT_E2E_PROJ" eval $TRY_CMD exec --path="$WT_E2E_TRIES" --and-keys='CTRL-G,ENTER' 2>/dev/null)
+(cd /tmp && eval "$(echo "$wt_script" | grep -v '^#')") >/dev/null 2>&1
+if [ -d "$WT_E2E_PROJ/wt-grad" ] && [ -L "$WT_E2E_TRIES/2025-06-01-wt-grad" ]; then
+    pass
+else
+    fail "E2E worktree graduate should succeed from outside repo" "graduated dir and symlink" "$wt_script" "graduate"
+fi
+
+rm -rf "$GRAD_DIR" "$PROJ_DIR" "$NO_DATE_DIR" "$WT_DIR" "$EDIT_DIR" "$E2E_DIR" "$E2E_DEST" "$REG_DIR" "$MULTI_DIR" "$WT_E2E_ROOT"

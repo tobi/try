@@ -152,5 +152,38 @@ else
     fail "scroll should stop at first entry" "selection visible" "$output" "tui_spec.md#scroll-bounds"
 fi
 
+# Test: Scrolling reaches items beyond initial viewport height
+SCROLL_DEEP_DIR=$(mktemp -d)
+for i in $(seq 1 25); do
+    d="$SCROLL_DEEP_DIR/2025-11-01-item-$(printf '%02d' $i)"
+    mkdir -p "$d"
+    # Give item-01 newest mtime, item-25 oldest mtime so order is deterministic
+    touch -t "202511$(printf '%02d' $((26 - i)))0000" "$d"
+done
+keys=""
+for i in $(seq 1 24); do
+    keys="${keys}DOWN,"
+done
+keys="${keys}ENTER"
+output=$(TRY_HEIGHT=12 try_run --path="$SCROLL_DEEP_DIR" --and-keys="$keys" exec 2>/dev/null)
+if echo "$output" | grep -q "2025-11-01-item-25"; then
+    pass
+else
+    fail "scrolling past viewport should reach last entry (item-25)" "2025-11-01-item-25" "$output" "tui_spec.md#scroll-bounds"
+fi
+
+# Test: Selecting 'Create new' when matches exceed viewport keeps it visible
+keys="TYPE=item,"
+for i in $(seq 1 25); do
+    keys="${keys}DOWN,"
+done
+output=$(TRY_HEIGHT=12 try_run --path="$SCROLL_DEEP_DIR" --and-keys="${keys%,}" exec 2>&1)
+if echo "$output" | strip_ansi | grep -q "Create new:"; then
+    pass
+else
+    fail "Create new should remain visible when selected past full viewport" "Create new:" "$output" "tui_spec.md#scroll-bounds"
+fi
+
+rm -rf "$SCROLL_DEEP_DIR"
 cleanup_scroll_dirs
 
